@@ -1,4 +1,4 @@
-# LK32 — Open-Source 32-Bit RV32IM + Zicsr Pipelined CPU
+# LK32 Open-Source 32-Bit RV32IM + Zicsr Pipelined CPU
 
 **Organization:** [LatchKey Labs](https://latchkeylabs.com)  
 **Repository:** https://github.com/Eiko-Eira/LatchKey-OpenSource-CPU  
