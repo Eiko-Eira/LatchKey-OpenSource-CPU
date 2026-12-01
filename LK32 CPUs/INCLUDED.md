@@ -1,70 +1,56 @@
-# LK32 — Open-Source 32-Bit RV32IM + Zicsr Pipelined CPU
+# LK32 — 32-Bit RV32IM + Zicsr Pipelined CPU Spec Map
 
-**Organization:** [LatchKey Labs](https://latchkeylabs.com)  
-**Repository:** https://github.com/Eiko-Eira/LatchKey-OpenSource-CPU  
-**Architecture:** 5-Stage In-Order RISC-V (`RV32IM + Zicsr`) in Synthesizable SystemVerilog
-
----
-
-## Key Features
-- **Full RV32I + RV32M + Zicsr ISA:** Base 32-bit integer instructions, hardware `MUL`/`MULH`/`MULHSU`/`MULHU` (1-cycle pipelined DSP multiplier), hardware `DIV`/`DIVU`/`REM`/`REMU` (32-cycle restoring divider), and 64-bit `mcycle`/`minstret` hardware counters.
-- **5-Stage Pipeline (`IF -> ID -> EX -> MEM -> WB`):** Full `EX/MEM` & `MEM/WB` forwarding (including store data), `WB -> ID` regfile bypass, 1-cycle load-use interlock, and 2-cycle branch flush.
-- **FPGA & MCU Hardware-Ready:**
-  - **Synchronous Dual-Port BRAM** (`lk32_mem_if.sv`, 64 KB unified RAM with `wstrb[3:0]`).
-  - **Machine-Mode Interrupts & Timer:** 64-bit `mtime`/`mtimecmp` timer (`0x4000_0020–0x4000_002C`), `mtvec`, `mepc`, `mcause`, `mstatus`, `mie`, and `MRET`.
-  - **Real 8N1 UART PHY:** Parameterized `CLK_FREQ_HZ` / `BAUD_RATE` TX/RX controller (`lk32_uart_phy.sv`).
-  - **2-FF Reset Synchronizer:** `lk32_rst_sync.sv` plus Artix-7 (`.xdc`) and iCE40 (`.pcf`) constraint templates.
-- **Bare-Metal C Support:** Compiles standard C with `riscv-none-elf-gcc -march=rv32im_zicsr -mabi=ilp32 -O2`.
+**Project:** LK32 (LatchKey Labs 32-Bit Soft Processor)  
+**Location:** `cpu_project/LK32/`  
+**Status:** 5-Stage RV32IM + Zicsr Implementation
 
 ---
 
-## Verified Benchmark Results (Synchronous BRAM + Pipelined Multiplier)
+## 1. Architecture & Pipeline
 
-Compiled with `xPack riscv-none-elf-gcc 15.2.0` (`-O2`) and simulated cycle-accurately in Icarus Verilog 14.0 (`sw/run_bench.ps1`):
-
-| Workload | Cycles (`mcycle`) | Instructions (`minstret`) | CPI | IPC |
-| :--- | ---: | ---: | ---: | ---: |
-| `ALU_XORSHIFT(500)` | 5,004 | 4,003 | 1.25 | 0.80 |
-| `RV32M_MUL(200)` | 2,206 | 1,205 | 1.83 | 0.55 |
-| `RV32M_DIV_REM(50)` | 4,008 | 557 | 7.20 | 0.14 |
-| `MEM_SORT(32)` | 4,715 | 3,196 | 1.48 | 0.68 |
-| `REC_FIB(14)` (`=377`) | 13,203 | 10,548 | 1.25 | 0.80 |
-| **TOTAL** | **29,136** | **19,509** | **1.49** | **0.67** |
+| Feature | Specification |
+| :--- | :--- |
+| **ISA** | **RV32I** (Base Integer) + **RV32M** (Hardware Multiply/Divide) + **Zicsr** (Hardware Counters) |
+| **Pipeline** | **5-Stage In-Order** (`IF -> ID -> EX -> MEM -> WB`), peak **1.0 CPI** |
+| **Forwarding** | Full `EX/MEM -> EX` and `MEM/WB -> EX` bypass (including store `rs2` data) + `WB -> ID` regfile bypass |
+| **Hazard Control** | 1-cycle load-use interlock, 2-cycle branch/jump flush, multi-cycle MDU stall |
+| **XLEN / Instruction** | `32-bit` datapath, fixed `32-bit` instructions, `32 x 32-bit` GPR (`x0 = 0`) |
 
 ---
 
-## Repository Structure
+## 2. Memory, Bus & MMIO Map
 
-```text
-LK32/
-├── rtl/
-│   ├── core/       # lk32_defs.svh, lk32_decoder.sv, lk32_hazard.sv, lk32_rst_sync.sv, lk32_core.sv, lk32_soc.sv
-│   ├── alu/        # lk32_alu.sv, lk32_mdu.sv
-│   ├── regfile/    # lk32_regfile.sv
-│   └── mem/        # lk32_uart_phy.sv, lk32_mem_if.sv
-├── sw/             # lk32.ld, crt0.S, lk32_hal.h, main.c, bench.c, bin2hex.py, build_and_run.ps1, run_bench.ps1
-├── tb/             # lk32_isa_tb.sv, lk32_soc_tb.sv
-└── docs/           # LK32_PRODUCT_BRIEF.md, LK32_SPEC_MAP.md, constraints_artix7.xdc, constraints_ice40.pcf
-```
+| Region | Address Range | Size | Details |
+| :--- | :--- | :--- | :--- |
+| **Unified RAM** | `0x0000_0000 - 0x0000_FFFF` | 64 KB | Dual-port (`IMEM` fetch + `DMEM` load/store with `wstrb[3:0]`), stack top `0x0001_0000` |
+| **UART_TX** | `0x4000_0000` | 4 B | Write byte `[7:0]` -> emits `mmio_tx_valid_o` + `mmio_tx_data_o` |
+| **UART_STATUS** | `0x4000_0004` | 4 B | Read bit `[0]` = `1` (TX ready) |
+| **GPIO_OUT** | `0x4000_0008` | 4 B | 32-bit R/W general-purpose output register |
+| **SIM_EXIT** | `0x4000_0010` | 4 B | Write non-zero -> halts simulation with `halt_code_o` |
 
 ---
 
-## Quick Start
+## 3. Zicsr Hardware Counters & IDs
 
-### 1. Run ISA, MDU & Pipeline Hazard Testbench
-```powershell
-iverilog -g2012 -I rtl/core -o sim/lk32_isa.vvp `
-  rtl/alu/lk32_alu.sv rtl/alu/lk32_mdu.sv rtl/regfile/lk32_regfile.sv `
-  rtl/core/lk32_decoder.sv rtl/core/lk32_hazard.sv rtl/core/lk32_core.sv tb/lk32_isa_tb.sv
-vvp sim/lk32_isa.vvp
-```
+| CSR Address | Name | Description |
+| :--- | :--- | :--- |
+| `0xC00` / `0xB00` | `cycle` / `mcycle` | 64-bit cycle counter (low 32 bits) |
+| `0xC80` / `0xB80` | `cycleh` / `mcycleh` | 64-bit cycle counter (high 32 bits) |
+| `0xC02` / `0xB02` | `instret` / `minstret` | 64-bit retired instruction counter (low 32 bits) |
+| `0xC82` / `0xB82` | `instreth` / `minstreth` | 64-bit retired instruction counter (high 32 bits) |
+| `0xF11` | `mvendorid` | `32'h4C4B3332` (`"LK32"`) |
+| `0xF12` | `marchid` | `32'h0000_0001` |
 
-### 2. Compile C Firmware & Run SoC Simulation (with Timer IRQ)
-```powershell
-.\sw\build_and_run.ps1
-```
+---
 
-### 3. Run C Benchmark Suite
-```powershell
-.\sw\run_bench.ps1
-```
+## 4. RTL & Software Layout
+- `rtl/core/lk32_defs.svh` — Opcodes, ALU/MDU ops, CSR addresses
+- `rtl/alu/lk32_alu.sv` — 32-bit ALU, barrel shifter, branch comparator
+- `rtl/alu/lk32_mdu.sv` — 1-cycle 33x33 multiplier + 32-cycle restoring divider
+- `rtl/regfile/lk32_regfile.sv` — 32x32-bit GPRs with WB-to-ID bypass
+- `rtl/core/lk32_decoder.sv` — RV32IM + Zicsr decoder and immediate generator
+- `rtl/core/lk32_hazard.sv` — Forwarding and pipeline stall/flush unit
+- `rtl/core/lk32_core.sv` — Top 5-stage pipelined processor
+- `rtl/mem/lk32_mem_if.sv` — 64 KB dual-port RAM + MMIO decoder
+- `rtl/core/lk32_soc.sv` — SoC wrapper for simulation and FPGA top-level
+- `sw/` — Linker script (`lk32.ld`), `crt0.S`, HAL, C benchmark (`main.c`), and GCC build script
